@@ -1,5 +1,7 @@
 package com.fraudshield.service;
 
+import com.fraudshield.dto.MlRequest;
+import com.fraudshield.dto.MlResponse;
 import com.fraudshield.exception.AiServiceException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -11,67 +13,61 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
-import java.util.HashMap;
-import java.util.Map;
+import java.time.Instant;
+import java.util.List;
 
 @Slf4j
 @Service
 public class AiPredictionService {
 
     private final RestTemplate restTemplate;
-    private final String fastApiBaseUrl;
+    private final String mlAnalyseUrl;
 
     public AiPredictionService(RestTemplate restTemplate,
                                 @Value("${fastapi.base-url}") String fastApiBaseUrl) {
         this.restTemplate = restTemplate;
-        this.fastApiBaseUrl = fastApiBaseUrl;
+        this.mlAnalyseUrl = fastApiBaseUrl + "/ml/analyse";
     }
 
-    public AiPredictionResult predict(String message) {
-        String endpoint = fastApiBaseUrl + "/predict";
-        log.info("Calling FastAPI AI service at: {}", endpoint);
+    public MlResponse predict(String smsBody, String senderId, List<String> extractedUrls) {
+        log.info("Calling FastAPI ML service at: {}", mlAnalyseUrl);
+
+        String primaryUrl = (extractedUrls != null && !extractedUrls.isEmpty())
+                ? extractedUrls.get(0)
+                : "";
+
+        MlRequest mlRequest = MlRequest.builder()
+                .url(primaryUrl)
+                .senderId(senderId)
+                .smsBody(smsBody)
+                .timestamp(Instant.now().getEpochSecond())
+                .build();
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
 
-        Map<String, String> requestBody = new HashMap<>();
-        requestBody.put("message", message);
-
-        HttpEntity<Map<String, String>> requestEntity = new HttpEntity<>(requestBody, headers);
+        HttpEntity<MlRequest> requestEntity = new HttpEntity<>(mlRequest, headers);
 
         try {
-            ResponseEntity<Map<String, Object>> responseEntity = restTemplate.postForEntity(
-                    endpoint, requestEntity, (Class<Map<String, Object>>) (Class<?>) Map.class
+            ResponseEntity<MlResponse> responseEntity = restTemplate.postForEntity(
+                    mlAnalyseUrl, requestEntity, MlResponse.class
             );
 
-            Map<String, Object> responseBody = responseEntity.getBody();
-            if (responseBody == null) {
-                throw new AiServiceException("Empty response received from AI service");
+            MlResponse mlResponse = responseEntity.getBody();
+            if (mlResponse == null) {
+                throw new AiServiceException("Empty response received from ML service");
             }
 
-            String prediction = String.valueOf(responseBody.getOrDefault("prediction", "UNKNOWN"));
-            double confidence = parseDouble(responseBody.getOrDefault("confidence", 0.0));
-            String reason = String.valueOf(responseBody.getOrDefault("reason", "No reason provided"));
+            log.info("ML verdict: {}, confidence: {}, fraudScore: {}",
+                    mlResponse.getVerdict(), mlResponse.getConfidence(), mlResponse.getFraudScore());
 
-            log.info("AI prediction: {}, confidence: {}", prediction, confidence);
-            return new AiPredictionResult(prediction, confidence, reason);
+            return mlResponse;
 
+        } catch (AiServiceException ex) {
+            throw ex;
         } catch (RestClientException ex) {
-            log.error("Failed to call AI service: {}", ex.getMessage());
-            throw new AiServiceException("AI service is unavailable: " + ex.getMessage());
+            log.error("Failed to call ML service: {}", ex.getMessage());
+            throw new AiServiceException("ML service is unavailable: " + ex.getMessage());
         }
     }
-
-    private double parseDouble(Object value) {
-        if (value instanceof Number number) {
-            return number.doubleValue();
-        }
-        try {
-            return Double.parseDouble(String.valueOf(value));
-        } catch (NumberFormatException ex) {
-            return 0.0;
-        }
-    }
-
-    public record AiPredictionResult(String prediction, double confidence, String reason) {}
 }
